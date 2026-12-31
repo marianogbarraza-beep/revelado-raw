@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Revelado RAW</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Revelado <b>RAW</b></div>
+  <button id="btnImport" class="btn">Importar fotos</button>
+  <input id="fileInput" type="file" multiple hidden>
+  <span id="count" class="muted"></span>
+  <div class="spacer"></div>
+  <div class="seg">
+    <button id="btnCopy" class="btn" title="Copiar ajustes (Ctrl+C)">Copiar ajustes</button>
+    <button id="btnPaste" class="btn" title="Pegar en las fotos seleccionadas (Ctrl+V)">Pegar</button>
+    <button id="btnSyncAll" class="btn" title="Aplicar los ajustes de esta foto a todo el lote">Aplicar a todas</button>
+  </div>
+  <button id="btnBefore" class="btn" title="Mantén pulsado para ver el original (tecla \)">Antes</button>
+  <button id="btnExport" class="btn primary">Exportar…</button>
+</header>
+
+<main>
+  <aside id="left" class="panel">
+    <div class="panel-head">
+      <h2>Películas y LUTs</h2>
+      <button id="btnLut" class="btn small" title="Cargar .cube o HaldCLUT (.png)">Cargar LUT</button>
+      <input id="lutInput" type="file" multiple hidden accept=".cube,.png">
+    </div>
+    <div id="looks" class="scroll"></div>
+  </aside>
+
+  <section id="viewer">
+    <canvas id="gl"></canvas>
+    <div id="empty">
+      <div class="drop">
+        <h1>Suelta aquí tus archivos RAW</h1>
+        <p>ARW, CR2, CR3, NEF, RAF, DNG, ORF, RW2… y también JPEG o PNG.<br>Todo se procesa en tu equipo, a 16 bits.</p>
+        <button id="btnImport2" class="btn primary">Elegir archivos</button>
+      </div>
+    </div>
+    <div id="viewbar">
+      <button id="btnFit" class="btn small">Ajustar</button>
+      <button id="btn100" class="btn small">100 %</button>
+      <span id="zoomLabel" class="muted num"></span>
+      <span class="sep"></span>
+      <button id="btnRotL" class="btn small" title="Girar a la izquierda">⟲</button>
+      <button id="btnRotR" class="btn small" title="Girar a la derecha">⟳</button>
+      <button id="btnFlip" class="btn small" title="Voltear horizontal">⇋</button>
+      <span class="spacer"></span>
+      <span id="status" class="muted"></span>
+    </div>
+  </section>
+
+  <aside id="right" class="panel">
+    <canvas id="histo" width="560" height="200"></canvas>
+    <div id="meta" class="meta muted">&nbsp;</div>
+    <div id="controls" class="scroll"></div>
+  </aside>
+</main>
+
+<footer id="strip"></footer>
+
+<dialog id="exportDlg">
+  <form method="dialog" id="exportForm">
+    <h2>Exportar</h2>
+    <div class="field">
+      <label>Qué exportar</label>
+      <select id="exScope"></select>
+    </div>
+    <div class="field">
+      <label for="exFormat">Formato</label>
+      <select id="exFormat">
+        <option value="jpeg">JPEG (8 bits)</option>
+        <option value="tiff">TIFF 16 bits, sin compresión ni pérdida</option>
+        <option value="png">PNG (8 bits, sin pérdida)</option>
+      </select>
+    </div>
+    <div class="field" id="exQualityRow">
+      <label for="exQuality">Calidad JPEG <span id="exQualityVal" class="num">95</span></label>
+      <input id="exQuality" type="range" min="60" max="100" value="95">
+    </div>
+    <div class="field">
+      <label for="exSize">Tamaño</label>
+      <select id="exSize">
+        <option value="0">Original (resolución completa)</option>
+        <option value="4096">Lado largo 4096 px</option>
+        <option value="3000">Lado largo 3000 px</option>
+        <option value="2048">Lado largo 2048 px</option>
+        <option value="1600">Lado largo 1600 px</option>
+        <option value="1080">Lado largo 1080 px</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="exSuffix">Sufijo del nombre</label>
+      <input id="exSuffix" type="text" value="_rev" spellcheck="false">
+    </div>
+    <label class="check" id="exDirRow"><input id="exDir" type="checkbox" checked> Elegir carpeta de destino</label>
+    <div id="exProgress" hidden>
+      <div class="bar"><i id="exBar"></i></div>
+      <div id="exMsg" class="muted"></div>
+    </div>
+    <div class="actions">
+      <button type="button" id="exCancel" class="btn">Cancelar</button>
+      <button type="button" id="exGo" class="btn primary">Exportar</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" hidden></div>
+<script>
+// Sin aislamiento de origen (alojamiento estático sin cabeceras) se activa sw.js y se recarga una vez.
+if (!window.crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => {
+    if (!sessionStorage.getItem('coiReload')) { sessionStorage.setItem('coiReload', '1'); location.reload(); }
+  });
+}
+</script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

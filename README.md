@@ -1,2 +1,40 @@
-# revelado-raw
-Revelador RAW en el navegador: simulaciones de pelicula, LUTs y exportacion por lotes
+# Revelado RAW
+
+Revelador de archivos RAW en el navegador: simulaciones de película, LUTs, ajustes tipo Lightroom y exportación por lotes. Todo se procesa en tu equipo, a 16 bits; ninguna foto sale a internet.
+
+## Usarlo
+
+Hace falta Python 3 (no hay que instalar nada más):
+
+```
+python serve.py
+```
+
+o doble clic en `iniciar.bat` en Windows. Se abre en `http://localhost:5173`.
+
+No funciona abriendo `index.html` con doble clic: el decodificador usa WebAssembly con hilos y necesita un servidor. En un alojamiento estático (GitHub Pages, etc.) `sw.js` añade las cabeceras necesarias y la página se recarga sola una vez.
+
+## Qué hace
+
+- Lee ARW, CR2, CR3, NEF, RAF, DNG, ORF, RW2 y demás formatos de LibRaw, además de JPEG y PNG.
+- 25 simulaciones de película y carga de LUT propios (`.cube` 3D o HaldCLUT `.png`).
+- Exposición, contraste, luces, sombras, blancos, negros, temperatura, matiz, intensidad, saturación, nitidez, grano, viñeteado, giro y volteo.
+- Lotes: selección múltiple, copiar y pegar ajustes, aplicar a todas, presets.
+- Exporta JPEG, PNG o TIFF de 16 bits sin compresión, a tamaño original o reducido.
+
+## Estructura
+
+| Archivo | Contenido |
+| --- | --- |
+| `js/engine.js` | Motor de revelado (shader WebGL2) |
+| `js/looks.js` | Recetas de película y lectura de LUTs |
+| `js/raw.js` | Decodificación y reescalado |
+| `js/export.js` | Exportación y escritura de TIFF |
+| `js/app.js` | Interfaz |
+| `vendor/libraw/` | [libraw-wasm](https://github.com/ybouane/LibRaw-Wasm) 1.6.0 |
+
+Las simulaciones son interpretaciones propias «al estilo de» emulsiones clásicas, no perfiles medidos.
+
+## Licencias de terceros
+
+`vendor/libraw/` contiene una compilación de [LibRaw](https://www.libraw.org/) (LGPL 2.1 / CDDL 1.0) distribuida por el paquete `libraw-wasm`.
