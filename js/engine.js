@@ -33,6 +33,10 @@ uniform float uVibrance, uSaturation;
 uniform float uLutSize, uLutMix;
 uniform float uGrain, uGrainSize, uVignette, uSharpen;
 uniform float uDither;
+uniform vec4 uCrop;         // x, y, ancho, alto del recorte, normalizado al encuadre orientado
+uniform float uAngle;       // enderezado, en radianes
+uniform float uFrameAspect; // ancho/alto del encuadre orientado
+uniform float uHalation, uHalRadius;
 
 #ifdef OUT_UINT
 out uvec4 oCol;
@@ -104,7 +108,17 @@ void main(){
   vec2 ouv = (vec2(fc.x, y) - uRect.xy) / uRect.zw;
   if (ouv.x < 0.0 || ouv.y < 0.0 || ouv.x > 1.0 || ouv.y > 1.0) { emit(uBg); return; }
 
-  vec2 a = ouv;
+  // Recorte y enderezado: del recorte al encuadre orientado, girando sobre su centro
+  vec2 a = uCrop.xy + ouv * uCrop.zw;
+  if (uAngle != 0.0) {
+    vec2 q = (a - 0.5) * vec2(uFrameAspect, 1.0);
+    float cs = cos(uAngle), sn = sin(uAngle);
+    q = vec2(cs * q.x - sn * q.y, sn * q.x + cs * q.y);
+    a = q / vec2(uFrameAspect, 1.0) + 0.5;
+    // Tolerancia de un pixel en el borde: se repite el borde en vez de dejar un punto negro.
+    if (a.x < -0.003 || a.y < -0.003 || a.x > 1.003 || a.y > 1.003) { emit(uBg); return; }
+    a = clamp(a, 0.0, 1.0);
+  }
   if (uFlipH > 0.5) a.x = 1.0 - a.x;
   vec2 suv = a;
   if (uRot == 1) suv = vec2(a.y, 1.0 - a.x);
@@ -129,6 +143,20 @@ void main(){
 
   // Balance de blancos y exposicion, en lineal
   c = max(c * uWb * uGain, 0.0);
+
+  // Halacion: las altas luces se dispersan en la base de la pelicula y vuelven en rojo
+  if (uHalation > 0.0) {
+    float a0 = hash(fc + 3.1) * 6.2832;
+    float acc = 0.0;
+    for (int i = 0; i < 16; i++) {
+      float fi = float(i) + 0.5;
+      float an = a0 + fi * 2.39996;
+      vec3 t = bilin(px + vec2(cos(an), sin(an)) * sqrt(fi / 16.0) * uHalRadius) * uWb * uGain;
+      acc += dot(t, LUMA) * smoothstep(0.5, 1.0, max(t.r, max(t.g, t.b)));
+    }
+    c += vec3(1.0, 0.2, 0.05) * (acc / 16.0) * uHalation * 0.9;
+  }
+
   c = shoulder(c, uWhite);
   vec3 g = oetf(clamp(c, 0.0, 1.0));
 
@@ -236,7 +264,12 @@ export class Engine {
     if (w > this.maxTex || h > this.maxTex) throw new Error(`La imagen (${w}×${h}) supera el máximo de la GPU (${this.maxTex}px).`);
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
+    while (gl.getError() !== gl.NO_ERROR) { /* vacia errores anteriores */ }
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16UI, w, h, 0, gl.RGB_INTEGER, gl.UNSIGNED_SHORT, data);
+    if (gl.isContextLost() || gl.getError() === gl.OUT_OF_MEMORY) {
+      gl.deleteTexture(tex);
+      throw new Error(`No hay memoria de GPU suficiente para una imagen de ${w}×${h}.`);
+    }
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -267,6 +300,10 @@ export class Engine {
     this.luts.set(id, this._makeLut(lut.size, lut.data));
   }
   hasLut(id) { return this.luts.has(id); }
+  dropLut(id) {
+    const old = this.luts.get(id);
+    if (old) { this.gl.deleteTexture(old.tex); this.luts.delete(id); }
+  }
 
   _draw(P, src, s, o) {
     const gl = this.gl, u = P.u;
@@ -314,6 +351,12 @@ export class Engine {
     gl.uniform1f(u.uVignette, s.vignette / 100);
     gl.uniform1f(u.uSharpen, (s.sharpen / 100) * 3.0 * (o.detail ?? 1));
     gl.uniform1f(u.uDither, o.dither || 0);
+    const odd = s.rot & 1;
+    gl.uniform4f(u.uCrop, s.cropX, s.cropY, s.cropW, s.cropH);
+    gl.uniform1f(u.uAngle, (s.angle * Math.PI) / 180);
+    gl.uniform1f(u.uFrameAspect, odd ? src.h / src.w : src.w / src.h);
+    gl.uniform1f(u.uHalation, s.halation / 100);
+    gl.uniform1f(u.uHalRadius, 0.014 * Math.max(src.w, src.h));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -372,6 +415,8 @@ export class Engine {
       gl.readPixels(0, 0, outW, rows, gl.RGBA, gl.UNSIGNED_BYTE, out);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    // Sin esto, una GPU sin memoria devolveria ceros y se exportaria una foto negra como buena.
+    if (gl.isContextLost()) throw new Error('La GPU se quedó sin memoria. Recarga la página y prueba con un tamaño menor.');
     return out;
   }
 }

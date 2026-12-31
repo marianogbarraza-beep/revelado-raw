@@ -21,6 +21,12 @@ export function fitDims(w, h, longEdge) {
 async function decodeRaw(file, half) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const raw = new LibRaw();
+  // Si el worker no arranca (pagina sin aislamiento de origen) o se cuelga, dispose() rechaza
+  // las llamadas pendientes en vez de dejar la cola bloqueada para siempre.
+  let failure = '';
+  const fail = (msg) => { failure = msg; raw.dispose(); };
+  if (raw.worker) raw.worker.onerror = () => fail('No se pudo iniciar el decodificador RAW. Recarga la página con F5.');
+  const timer = setTimeout(() => fail('El decodificador RAW no respondió a tiempo.'), 120000);
   try {
     await raw.open(bytes, {
       halfSize: !!half,       // mitad de tamano: rapido, para la vista previa
@@ -58,7 +64,10 @@ async function decodeRaw(file, half) {
       d = o;
     }
     return { data: d, w, h, meta: pickMeta(meta) };
+  } catch (e) {
+    throw failure ? new Error(failure) : e;
   } finally {
+    clearTimeout(timer);
     raw.dispose();
   }
 }
@@ -98,13 +107,27 @@ async function decodeBitmap(file) {
   return { data: d, w, h, meta: { camera: '', iso: 0, shutter: 0, aperture: 0, focal: 0 } };
 }
 
-// Las decodificaciones van en cola: cada RAW puede ocupar cientos de MB.
-let chain = Promise.resolve();
-export function decodeFile(file, { half = false } = {}) {
-  const run = () => (isRawName(file.name) ? decodeRaw(file, half) : decodeBitmap(file));
-  const p = chain.then(run, run);
-  chain = p.then(() => {}, () => {});
-  return p;
+// Las decodificaciones van de una en una (cada RAW puede ocupar cientos de MB), pero lo que
+// pide el usuario en ese momento (abrir una foto, ver al 100 %, exportar) pasa delante de la
+// importacion en segundo plano.
+const queue = [];
+let busy = false;
+async function pump() {
+  if (busy) return;
+  busy = true;
+  while (queue.length) {
+    const j = queue.shift();
+    try { j.res(await (isRawName(j.file.name) ? decodeRaw(j.file, j.half) : decodeBitmap(j.file))); }
+    catch (e) { j.rej(e); }
+  }
+  busy = false;
+}
+export function decodeFile(file, { half = false, priority = false } = {}) {
+  return new Promise((res, rej) => {
+    const job = { file, half, res, rej };
+    if (priority) queue.unshift(job); else queue.push(job);
+    pump();
+  });
 }
 
 // Reduccion por promedio de area en luz lineal (sin aliasing ni cambio de tono).

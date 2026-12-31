@@ -1,117 +1,266 @@
-// Simulaciones de pelicula: cada una es una receta de color que se hornea a un LUT 3D,
-// de modo que recetas propias y LUTs importados (.cube / HaldCLUT) siguen el mismo camino.
+// Film simulations. Each stock is a recipe that is baked into a 3D LUT, so built-in
+// stocks and imported LUTs (.cube / HaldCLUT) share one code path in the shader.
 //
-// Las recetas son interpretaciones propias "al estilo de" emulsiones clasicas, no perfiles
-// medidos. Campos de una receta:
-//   bw:[r,g,b]      mezcla de canales para blanco y negro
-//   hue:[[centro°, ancho°, giro°, satMul, lumAdd], ...]  ajustes por gama de color
-//   sat, satHi      saturacion global / en las luces
-//   contrast, pivot curva en S;  gamma  medios tonos (<1 aclara)
-//   black, white    niveles de salida (negro levantado, blanco apagado)
-//   gain:[r,g,b]    ganancia por canal;  rgbGamma:[r,g,b]  gamma por canal
-//   shadowTint / highTint:[r,g,b]  virado de sombras / luces
+// These are hand-built interpretations of each emulsion's published character
+// (contrast, palette, colour crossover, grain), not measured profiles.
+//
+// Recipe fields
+//   t      tone curve: c contrast, toe (+ soft / - crushed shadows), sh (+ soft highlights),
+//          mid (midtone lift), black / white (output range: faded blacks, dull whites)
+//   cross  per-channel curve offsets {r,g,b:[shadows, mids, highlights]} -> colour crossover
+//   bands  per-hue tweaks {r,o,y,g,a,b,p,m:[hue shift °, saturation ±, luminance ±]}
+//   sat, vib, satHi   saturation, vibrance, saturation in the highlights
+//   density  how much saturated colours darken (subtractive dye behaviour)
+//   warm, tint  white balance bias (+warm / +magenta)
+//   bw     [r,g,b] spectral mix for black & white (in linear light)
+//   mix    3x3 channel matrix (false-colour stocks)
+//   grain  [amount, size] and halation: applied to the photo when the stock is picked
+
+const F = (id, group, name, hint, p) => ({ id, group, name, hint, ...p });
+const CN = 'Color Negative', SL = 'Slide Film', MP = 'Motion Picture', FJ = 'Fujifilm Simulations',
+  BW = 'Black & White', IC = 'Instant & Creative';
 
 export const LOOKS = [
-  // Negativo color
-  { id: 'retrato400', group: 'Negativo color', name: 'Retrato 400', hint: 'estilo Portra 400',
-    sat: 0.92, satHi: 0.85, contrast: 0.04, black: 0.02, gain: [1.02, 1.0, 0.97],
-    hue: [[120, 50, -8, 0.85, 0], [220, 40, -6, 0.9, 0], [25, 30, 0, 1.05, 0.01]],
-    shadowTint: [0, 0.008, 0.014], highTint: [0.015, 0.008, -0.01] },
-  { id: 'retrato160', group: 'Negativo color', name: 'Retrato 160', hint: 'estilo Portra 160',
-    sat: 0.86, satHi: 0.85, contrast: -0.06, black: 0.025, gamma: 0.96, gain: [1.015, 1.0, 0.98],
-    hue: [[120, 50, -6, 0.85, 0], [220, 40, -5, 0.9, 0]],
-    shadowTint: [0, 0.006, 0.01], highTint: [0.012, 0.006, -0.006] },
-  { id: 'oro200', group: 'Negativo color', name: 'Oro 200', hint: 'estilo Gold 200',
-    sat: 1.06, contrast: 0.12, black: 0.012, gain: [1.04, 1.01, 0.93],
-    hue: [[110, 50, -12, 1.0, 0], [10, 30, 0, 1.1, 0], [50, 30, -4, 1.1, 0.01]],
-    shadowTint: [0.01, 0, -0.01], highTint: [0.022, 0.012, -0.02] },
-  { id: 'ultra400', group: 'Negativo color', name: 'Ultra 400', hint: 'estilo Ultramax 400',
-    sat: 1.16, contrast: 0.2, black: 0.008, gain: [1.025, 1.0, 0.96],
-    hue: [[215, 45, -4, 1.15, -0.02], [5, 30, 0, 1.1, 0]],
-    shadowTint: [0, 0, 0.01], highTint: [0.015, 0.008, -0.012] },
-  { id: 'ektar100', group: 'Negativo color', name: 'Vivo 100', hint: 'estilo Ektar 100',
-    sat: 1.26, contrast: 0.22, black: 0.004,
-    hue: [[215, 45, -8, 1.15, -0.02], [5, 30, -2, 1.1, 0], [120, 50, 4, 1.05, 0]],
-    shadowTint: [-0.005, 0, 0.012], highTint: [0.008, 0.004, -0.004] },
-  { id: 'superia400', group: 'Negativo color', name: 'Súper 400', hint: 'estilo Superia 400',
-    sat: 1.03, contrast: 0.15, black: 0.012,
-    hue: [[120, 60, 12, 1.05, -0.01], [215, 40, -6, 1.0, 0], [5, 25, 3, 1.05, 0]],
-    shadowTint: [-0.01, 0.012, 0.008], highTint: [0.01, -0.004, 0.005] },
-  { id: 'pro400h', group: 'Negativo color', name: 'Pastel 400', hint: 'estilo Pro 400H',
-    sat: 0.9, satHi: 0.8, contrast: -0.08, black: 0.03, gamma: 0.93,
-    hue: [[130, 60, 15, 0.85, 0.02], [215, 40, -8, 0.9, 0.02]],
-    shadowTint: [-0.004, 0.008, 0.01], highTint: [0, 0.008, 0.004] },
-  // Diapositiva
-  { id: 'velvia50', group: 'Diapositiva', name: 'Intensa 50', hint: 'estilo Velvia 50',
-    sat: 1.42, contrast: 0.3,
-    hue: [[120, 55, 4, 1.15, -0.01], [225, 40, 4, 1.2, -0.03], [5, 25, -2, 1.1, 0]],
-    shadowTint: [0.004, -0.006, 0.01] },
-  { id: 'provia100', group: 'Diapositiva', name: 'Estándar 100', hint: 'estilo Provia 100F',
-    sat: 1.1, contrast: 0.15, gain: [0.995, 1.0, 1.01],
-    hue: [[215, 40, -3, 1.05, 0]] },
-  { id: 'astia100', group: 'Diapositiva', name: 'Suave 100', hint: 'estilo Astia 100F',
-    sat: 1.05, satHi: 0.9, contrast: 0.05, black: 0.008, gamma: 0.97,
-    hue: [[25, 30, 0, 1.0, 0.012]] },
-  { id: 'croma64', group: 'Diapositiva', name: 'Croma 64', hint: 'estilo Kodachrome 64',
-    sat: 1.1, contrast: 0.28,
-    hue: [[5, 30, -3, 1.2, -0.03], [220, 40, -5, 1.1, -0.04], [55, 30, -5, 1.1, 0], [120, 50, -6, 0.9, -0.02]],
-    shadowTint: [0, 0, 0.01], highTint: [0.015, 0.008, -0.012] },
-  // Cine
-  { id: 'cine500t', group: 'Cine', name: 'Cine 500T', hint: 'negativo de tungsteno',
-    sat: 0.95, contrast: 0.1, black: 0.025, gain: [0.96, 1.0, 1.05],
-    hue: [[0, 30, 8, 1.1, 0.01], [120, 50, 14, 0.85, -0.01]],
-    shadowTint: [-0.015, 0.005, 0.02], highTint: [0.02, 0.005, -0.01] },
-  { id: 'cine250d', group: 'Cine', name: 'Cine 250D', hint: 'negativo de luz día',
-    sat: 0.9, satHi: 0.85, contrast: 0.05, black: 0.03, white: 0.97,
-    hue: [[120, 50, 8, 0.85, 0], [215, 40, -8, 0.95, -0.01]],
-    shadowTint: [-0.008, 0.004, 0.012], highTint: [0.014, 0.006, -0.008] },
-  { id: 'eterna', group: 'Cine', name: 'Cine suave', hint: 'estilo Eterna',
-    sat: 0.75, contrast: -0.15, black: 0.035, white: 0.96,
-    hue: [[120, 50, 6, 0.9, 0]],
-    shadowTint: [-0.006, 0.004, 0.008] },
-  { id: 'tealorange', group: 'Cine', name: 'Teal & Orange', hint: 'etalonaje de cine',
-    sat: 1.05, contrast: 0.15, black: 0.01,
-    hue: [[25, 40, 0, 1.2, 0.01], [200, 70, -12, 1.05, -0.01], [120, 50, 30, 0.7, -0.02]],
-    shadowTint: [-0.025, 0.008, 0.03], highTint: [0.03, 0.01, -0.025] },
-  { id: 'bleach', group: 'Cine', name: 'Bleach bypass', hint: 'sin blanqueo',
-    sat: 0.55, contrast: 0.38, black: 0, gamma: 1.04,
-    shadowTint: [-0.004, 0, 0.006] },
-  // Digital clasico
-  { id: 'cromoclasico', group: 'Estilos', name: 'Cromo clásico', hint: 'estilo Classic Chrome',
-    sat: 0.78, contrast: 0.2, black: 0.008,
-    hue: [[215, 50, -12, 0.8, -0.04], [0, 30, 4, 0.85, -0.02], [115, 50, -10, 0.75, -0.02]],
-    shadowTint: [0, 0.004, 0.008] },
-  { id: 'negclasico', group: 'Estilos', name: 'Negativo clásico', hint: 'estilo Classic Neg',
-    sat: 0.86, contrast: 0.25, black: 0.01,
-    hue: [[125, 55, 18, 0.8, -0.04], [5, 30, 6, 1.1, 0], [215, 45, -10, 0.9, -0.02]],
-    shadowTint: [-0.012, 0.006, 0.012], highTint: [0.015, 0, -0.008] },
-  { id: 'cruzado', group: 'Estilos', name: 'Proceso cruzado', hint: 'diapositiva en C-41',
-    sat: 1.15, contrast: 0.22, rgbGamma: [0.88, 0.92, 1.2],
-    shadowTint: [-0.01, 0, 0.03], highTint: [0.02, 0.025, -0.04] },
-  { id: 'mate', group: 'Estilos', name: 'Mate', hint: 'negros levantados',
-    sat: 0.85, contrast: -0.04, black: 0.07, white: 0.95,
-    shadowTint: [0, 0.003, 0.008] },
-  // Blanco y negro
-  { id: 'tx400', group: 'Blanco y negro', name: 'TX 400', hint: 'estilo Tri-X 400',
-    bw: [0.3, 0.55, 0.15], contrast: 0.3, black: 0.015 },
-  { id: 'hp5', group: 'Blanco y negro', name: 'HP 400', hint: 'estilo HP5 Plus',
-    bw: [0.25, 0.6, 0.15], contrast: 0.12, black: 0.03, gamma: 0.96 },
-  { id: 'acros', group: 'Blanco y negro', name: 'Fino 100', hint: 'estilo Acros 100',
-    bw: [0.35, 0.5, 0.15], contrast: 0.2, black: 0.004 },
-  { id: 'rojo25', group: 'Blanco y negro', name: 'Filtro rojo', hint: 'cielos dramáticos',
-    bw: [0.75, 0.3, -0.05], contrast: 0.26, black: 0.008 },
-  { id: 'sepia', group: 'Blanco y negro', name: 'Sepia', hint: 'virado cálido',
-    bw: [0.3, 0.55, 0.15], contrast: 0.1, black: 0.02, white: 0.97,
-    gain: [1.04, 1.0, 0.9], shadowTint: [0.02, 0.008, -0.01], highTint: [0.02, 0.01, -0.02] },
+  // ---- Color negative ----
+  F('portra160', CN, 'Kodak Portra 160', 'Soft, low-contrast portrait negative', {
+    t: { c: -0.04, black: 0.02, white: 0.985, toe: 0.5, sh: 0.6 }, warm: 0.02, sat: 0.9, satHi: 0.82, density: 0.1,
+    bands: { o: [0, 0.04, 0.02], y: [-4, -0.1, 0], g: [-10, -0.2, -0.02], a: [-6, -0.1, 0], b: [-6, -0.08, -0.02] },
+    cross: { r: [-0.004, 0, 0.01], b: [0.012, 0, -0.012] }, grain: [14, 35] }),
+  F('portra400', CN, 'Kodak Portra 400', 'The wedding and portrait standard: warm skin, gentle contrast', {
+    t: { c: 0.05, black: 0.018, white: 0.985, toe: 0.4, sh: 0.55 }, warm: 0.035, sat: 0.95, satHi: 0.85, density: 0.12,
+    bands: { o: [0, 0.06, 0.02], y: [-5, -0.08, 0], g: [-10, -0.16, -0.02], a: [-6, -0.08, 0], b: [-6, -0.06, -0.02] },
+    cross: { r: [-0.004, 0, 0.012], g: [0.004, 0, 0.004], b: [0.014, 0, -0.014] }, grain: [22, 45] }),
+  F('portra800', CN, 'Kodak Portra 800', 'Warmer and punchier Portra with visible grain', {
+    t: { c: 0.12, black: 0.025, white: 0.985, toe: 0.3, sh: 0.5 }, warm: 0.05, sat: 1.0, satHi: 0.85, density: 0.15,
+    bands: { o: [2, 0.08, 0.01], y: [-6, -0.05, 0], g: [-8, -0.1, -0.03], b: [-4, 0, -0.03] },
+    cross: { r: [0, 0.004, 0.014], g: [0.006, 0, 0.004], b: [0.016, -0.004, -0.018] }, grain: [34, 55] }),
+  F('ektar100', CN, 'Kodak Ektar 100', 'Ultra-fine grain, vivid saturation, strong blues and reds', {
+    t: { c: 0.26, toe: -0.2, sh: 0.2 }, sat: 1.28, vib: 0.1, density: 0.28,
+    bands: { r: [-2, 0.1, 0], o: [0, 0.05, 0], g: [4, 0.08, 0], a: [-4, 0.1, 0], b: [-8, 0.15, -0.03] },
+    cross: { r: [-0.006, 0, 0.006], b: [0.01, 0, -0.004] }, grain: [8, 25] }),
+  F('gold200', CN, 'Kodak Gold 200', 'Golden, nostalgic consumer film', {
+    t: { c: 0.15, black: 0.012, toe: 0.1, sh: 0.4 }, warm: 0.07, sat: 1.08, density: 0.15,
+    bands: { r: [2, 0.08, 0], o: [0, 0.08, 0.01], y: [-4, 0.12, 0.02], g: [-12, 0, -0.02], b: [-4, -0.05, -0.02] },
+    cross: { r: [0, 0.005, 0.02], g: [0.004, 0.004, 0.012], b: [0.012, -0.006, -0.03] }, grain: [26, 50] }),
+  F('ultramax400', CN, 'Kodak Ultramax 400', 'Punchy, saturated everyday film', {
+    t: { c: 0.2, toe: -0.1, sh: 0.3 }, warm: 0.05, sat: 1.18, density: 0.2,
+    bands: { r: [0, 0.12, 0], o: [0, 0.06, 0], g: [-6, 0.05, -0.02], b: [-4, 0.15, -0.03] },
+    cross: { r: [0, 0, 0.014], b: [0.01, -0.004, -0.016] }, grain: [30, 55] }),
+  F('colorplus200', CN, 'Kodak ColorPlus 200', 'Vintage warm tones with slightly faded blacks', {
+    t: { c: 0.1, black: 0.03, toe: 0.4, sh: 0.4 }, warm: 0.07, sat: 1.04,
+    bands: { r: [6, 0.06, 0], o: [0, 0.05, 0], g: [-10, -0.05, -0.02], b: [-6, -0.1, 0] },
+    cross: { r: [0.006, 0.004, 0.016], g: [0.01, 0.002, 0.008], b: [0.004, -0.006, -0.024] }, grain: [28, 55] }),
+  F('pro400h', CN, 'Fujifilm Pro 400H', 'Airy pastels, minty greens, bright skin', {
+    t: { c: -0.08, black: 0.03, white: 0.985, toe: 0.5, sh: 0.6, mid: 0.25 }, warm: -0.01, tint: -0.012, sat: 0.88, satHi: 0.8,
+    bands: { o: [-2, 0.02, 0.02], y: [4, -0.1, 0.01], g: [14, -0.15, 0.04], a: [6, -0.05, 0.03], b: [-8, -0.1, 0.02] },
+    cross: { r: [-0.008, 0, 0.004], g: [0.01, 0.004, 0.006], b: [0.012, 0.004, 0] }, grain: [20, 42] }),
+  F('superia400', CN, 'Fujifilm Superia X-TRA 400', 'Cool greens, magenta highlights, strong reds', {
+    t: { c: 0.18, black: 0.012, sh: 0.3 }, sat: 1.05, density: 0.18,
+    bands: { r: [2, 0.1, 0], g: [10, 0.05, -0.02], a: [4, 0.05, 0], b: [-6, 0, -0.02] },
+    cross: { r: [-0.01, 0, 0.012], g: [0.012, 0, -0.006], b: [0.008, 0, 0.006] }, grain: [30, 52] }),
+  F('c200', CN, 'Fujicolor C200', 'Budget Fuji: cool greens and cyan shadows', {
+    t: { c: 0.12, black: 0.015, sh: 0.3 }, sat: 1.0,
+    bands: { o: [0, 0.03, 0], g: [8, 0, -0.01], b: [-6, 0.04, 0] },
+    cross: { r: [-0.008, 0, 0.006], g: [0.008, 0.002, 0], b: [0.01, 0, -0.004] }, grain: [26, 50] }),
+  F('reala100', CN, 'Fujicolor Reala 100', 'Natural, accurate colour with fine grain', {
+    t: { c: 0.1, toe: 0.2, sh: 0.4 }, sat: 1.02,
+    bands: { o: [0, 0.03, 0.01], g: [4, 0, 0] }, cross: { b: [0.004, 0, -0.004] }, grain: [10, 30] }),
+  F('vista200', CN, 'Agfa Vista 200', 'Saturated reds with a warm magenta lean', {
+    t: { c: 0.15, sh: 0.3 }, warm: 0.03, tint: 0.008, sat: 1.12,
+    bands: { r: [-2, 0.18, 0], o: [0, 0.06, 0], g: [-4, 0, -0.02], b: [0, 0.05, -0.02] },
+    cross: { r: [0.004, 0, 0.012], b: [0.006, 0, -0.012] }, grain: [26, 50] }),
+  F('cs800t', CN, 'CineStill 800T', 'Tungsten cinema stock: teal shadows and red halation', {
+    t: { c: 0.12, black: 0.02, toe: 0.2, sh: 0.5 }, warm: -0.09, sat: 0.96,
+    bands: { r: [8, 0.1, 0.01], o: [4, 0.05, 0], g: [12, -0.12, -0.01], b: [-8, 0.05, 0] },
+    cross: { r: [-0.02, 0, 0.02], g: [0.004, 0, 0.004], b: [0.03, 0.006, -0.012] }, grain: [34, 55], halation: 65 }),
+  F('cs400d', CN, 'CineStill 400D', 'Daylight cinema stock with soft halation', {
+    t: { c: 0.1, toe: 0.3, sh: 0.5 }, warm: 0.02, sat: 0.98,
+    bands: { o: [0, 0.05, 0.01], g: [-4, -0.08, 0] },
+    cross: { r: [-0.004, 0, 0.012], b: [0.01, 0, -0.01] }, grain: [22, 42], halation: 40 }),
+  F('lomo800', CN, 'Lomography Color 800', 'Loud colour, heavy grain, deep contrast', {
+    t: { c: 0.24, toe: -0.2, sh: 0.2 }, warm: 0.03, sat: 1.25, density: 0.2,
+    bands: { r: [0, 0.1, 0], y: [-4, 0.1, 0], b: [-6, 0.1, -0.03] },
+    cross: { r: [0.006, 0, 0.012], g: [0.008, 0, 0], b: [0.012, -0.004, -0.02] }, grain: [42, 60] }),
+
+  // ---- Slide ----
+  F('velvia50', SL, 'Fujichrome Velvia 50', 'The landscape legend: extreme saturation and contrast', {
+    t: { c: 0.34, toe: -0.5, sh: 0.1 }, sat: 1.42, vib: 0.1, density: 0.32,
+    bands: { r: [-2, 0.1, 0], o: [2, 0.05, 0], y: [0, 0.08, 0], g: [4, 0.15, -0.02], a: [0, 0.1, -0.02], b: [4, 0.2, -0.04], p: [6, 0.1, 0] },
+    cross: { r: [0.006, 0, 0], g: [-0.008, 0, 0], b: [0.012, 0, 0] }, grain: [6, 22] }),
+  F('velvia100', SL, 'Fujichrome Velvia 100', 'Vivid slide film, a touch gentler than Velvia 50', {
+    t: { c: 0.3, toe: -0.4, sh: 0.15 }, sat: 1.34, density: 0.28,
+    bands: { r: [0, 0.1, 0], g: [2, 0.12, -0.02], b: [2, 0.16, -0.03] },
+    cross: { g: [-0.006, 0, 0], b: [0.008, 0, 0] }, grain: [7, 22] }),
+  F('provia100f', SL, 'Fujichrome Provia 100F', 'Neutral, faithful all-round slide film', {
+    t: { c: 0.18, toe: -0.1, sh: 0.2 }, warm: -0.01, sat: 1.1, density: 0.15,
+    bands: { g: [2, 0.04, 0], b: [-3, 0.06, -0.01] }, grain: [6, 22] }),
+  F('astia100f', SL, 'Fujichrome Astia 100F', 'Soft slide film made for skin tones', {
+    t: { c: 0.06, toe: 0.2, sh: 0.4 }, sat: 1.02, satHi: 0.9,
+    bands: { r: [0, 0.04, 0], o: [0, 0.03, 0.02] }, grain: [6, 22] }),
+  F('kodachrome64', SL, 'Kodak Kodachrome 64', 'Deep reds, dark blues, rich blacks', {
+    t: { c: 0.32, toe: -0.4, sh: 0.25 }, warm: 0.02, sat: 1.12, density: 0.38,
+    bands: { r: [-3, 0.2, -0.03], o: [0, 0.06, 0], y: [-5, 0.1, 0], g: [-6, -0.1, -0.03], a: [-4, 0, -0.02], b: [-5, 0.1, -0.05] },
+    cross: { r: [0, 0, 0.014], g: [0, 0, 0.006], b: [0.012, 0, -0.014] }, grain: [10, 28] }),
+  F('kodachrome25', SL, 'Kodak Kodachrome 25', 'Finer, calmer Kodachrome', {
+    t: { c: 0.28, toe: -0.3, sh: 0.25 }, sat: 1.08, density: 0.32,
+    bands: { r: [-3, 0.16, -0.02], y: [-4, 0.08, 0], g: [-5, -0.08, -0.02], b: [-4, 0.08, -0.04] },
+    cross: { r: [0, 0, 0.01], b: [0.008, 0, -0.01] }, grain: [5, 18] }),
+  F('e100', SL, 'Kodak Ektachrome E100', 'Clean, cool slide film with strong blues', {
+    t: { c: 0.2, toe: -0.2, sh: 0.2 }, warm: -0.025, sat: 1.12, density: 0.2,
+    bands: { g: [4, 0.04, 0], a: [0, 0.08, 0], b: [0, 0.14, -0.02] }, cross: { b: [0.01, 0.004, 0.004] }, grain: [7, 22] }),
+  F('precisa100', SL, 'Agfa Precisa CT 100', 'Cool, blue-leaning slide film', {
+    t: { c: 0.22, toe: -0.2, sh: 0.2 }, warm: -0.03, sat: 1.16,
+    bands: { r: [0, 0.08, 0], a: [-4, 0.1, 0], b: [-4, 0.15, 0] },
+    cross: { g: [0, 0.002, 0.004], b: [0.012, 0.004, 0.006] }, grain: [8, 24] }),
+
+  // ---- Motion picture ----
+  F('v50d', MP, 'Kodak Vision3 50D', 'Daylight cinema negative: wide latitude, finest grain', {
+    t: { c: -0.02, black: 0.02, white: 0.98, toe: 0.5, sh: 0.7 }, warm: 0.015, sat: 0.92,
+    bands: { o: [0, 0.05, 0.01], g: [-4, -0.1, 0], b: [-6, -0.04, 0] },
+    cross: { r: [-0.006, 0, 0.008], b: [0.01, 0, -0.01] }, grain: [8, 24], halation: 15 }),
+  F('v250d', MP, 'Kodak Vision3 250D', 'Daylight cinema negative, the modern film look', {
+    t: { c: 0.02, black: 0.022, white: 0.98, toe: 0.5, sh: 0.7 }, warm: 0.02, sat: 0.93,
+    bands: { o: [0, 0.05, 0.01], g: [-4, -0.1, 0], b: [-6, -0.04, 0] },
+    cross: { r: [-0.008, 0, 0.01], b: [0.012, 0, -0.012] }, grain: [18, 38], halation: 20 }),
+  F('v200t', MP, 'Kodak Vision3 200T', 'Tungsten cinema negative, cool and smooth', {
+    t: { c: 0, black: 0.02, white: 0.98, toe: 0.5, sh: 0.7 }, warm: -0.04, sat: 0.92,
+    bands: { r: [4, 0.05, 0], g: [6, -0.1, 0] },
+    cross: { r: [-0.012, 0, 0.012], b: [0.018, 0.002, -0.008] }, grain: [16, 36], halation: 22 }),
+  F('v500t', MP, 'Kodak Vision3 500T', 'Low-light cinema negative: teal shadows, warm highlights', {
+    t: { c: 0.04, black: 0.025, white: 0.98, toe: 0.45, sh: 0.7 }, warm: -0.05, sat: 0.94,
+    bands: { r: [6, 0.08, 0], g: [8, -0.12, -0.01], b: [-6, 0.04, 0] },
+    cross: { r: [-0.016, 0, 0.016], g: [0.004, 0, 0.004], b: [0.024, 0.004, -0.01] }, grain: [30, 50], halation: 30 }),
+  F('p2383d', MP, 'Vision3 250D + 2383 Print', 'Negative printed to Kodak 2383: the cinema release look', {
+    t: { c: 0.3, black: 0.012, white: 0.985, toe: -0.45, sh: 0.7 }, warm: 0.02, sat: 0.98, density: 0.32,
+    bands: { r: [2, 0.06, 0], o: [0, 0.08, 0.01], y: [-6, -0.05, 0], g: [-10, -0.2, -0.03], a: [-8, 0.05, -0.02], b: [-14, 0.05, -0.03] },
+    cross: { r: [-0.02, 0, 0.016], g: [0, 0, 0.006], b: [0.02, -0.006, -0.026] }, grain: [18, 38], halation: 20 }),
+  F('p2383t', MP, 'Vision3 500T + 2383 Print', 'Night-time cinema look: deep teal blacks, warm practicals', {
+    t: { c: 0.32, black: 0.015, white: 0.985, toe: -0.4, sh: 0.7 }, warm: -0.02, sat: 0.96, density: 0.32,
+    bands: { r: [4, 0.06, 0], o: [0, 0.08, 0.01], y: [-6, -0.05, 0], g: [-8, -0.2, -0.03], a: [-8, 0.05, -0.02], b: [-16, 0.08, -0.03] },
+    cross: { r: [-0.026, 0, 0.018], g: [0.004, 0, 0.006], b: [0.026, -0.004, -0.024] }, grain: [28, 48], halation: 30 }),
+  F('p3513', MP, 'Fujifilm 3513 Print', 'Fuji print stock: cooler, greener cinema look', {
+    t: { c: 0.26, black: 0.014, toe: -0.3, sh: 0.6 }, sat: 0.94, density: 0.25,
+    bands: { o: [0, 0.04, 0], g: [8, -0.1, -0.02], a: [4, 0.05, 0], b: [-8, 0, -0.02] },
+    cross: { r: [-0.016, 0, 0.008], g: [0.008, 0.002, 0.006], b: [0.012, 0, -0.012] }, grain: [18, 38], halation: 15 }),
+  F('eterna500t', MP, 'Fujifilm Eterna 500T', 'Muted, low-contrast Fuji cinema negative', {
+    t: { c: -0.06, black: 0.03, white: 0.97, toe: 0.6, sh: 0.7 }, warm: -0.02, sat: 0.82,
+    bands: { g: [6, -0.1, 0] },
+    cross: { r: [-0.01, 0, 0.006], g: [0.006, 0, 0.004], b: [0.012, 0, -0.004] }, grain: [26, 46], halation: 18 }),
+  F('doublex', MP, 'Eastman Double-X 5222', 'Classic black-and-white cinema negative', {
+    bw: [0.30, 0.52, 0.18], t: { c: 0.26, black: 0.015, toe: -0.2, sh: 0.4 }, grain: [42, 50] }),
+
+  // ---- Fujifilm in-camera simulations ----
+  F('classicchrome', FJ, 'Classic Chrome', 'Muted documentary colour, dark cyan skies', {
+    t: { c: 0.2, toe: -0.1, sh: 0.3 }, sat: 0.78, satHi: 0.85, density: 0.2,
+    bands: { r: [4, -0.12, -0.02], o: [0, -0.05, 0], y: [-4, -0.1, 0], g: [-10, -0.25, -0.02], a: [-8, -0.1, -0.03], b: [-12, -0.18, -0.05] },
+    cross: { g: [0.004, 0, 0], b: [0.008, 0, -0.004] } }),
+  F('classicneg', FJ, 'Classic Neg', 'Hard contrast, teal greens, snapshot colour', {
+    t: { c: 0.26, toe: -0.2, sh: 0.4 }, sat: 0.86, density: 0.25,
+    bands: { r: [6, 0.1, 0], o: [2, 0, 0], y: [-6, -0.1, 0], g: [18, -0.2, -0.04], a: [6, -0.05, -0.03], b: [-10, -0.1, -0.02] },
+    cross: { r: [-0.014, 0, 0.016], g: [0.008, 0, 0], b: [0.014, 0, -0.01] } }),
+  F('proneghi', FJ, 'PRO Neg. Hi', 'Studio portrait colour with firm contrast', {
+    t: { c: 0.14, sh: 0.4 }, sat: 0.94, bands: { o: [0, 0.03, 0.01], g: [2, -0.06, 0] } }),
+  F('pronegstd', FJ, 'PRO Neg. Std', 'Soft, flat studio portrait colour', {
+    t: { c: -0.04, toe: 0.3, sh: 0.5 }, sat: 0.88, bands: { o: [0, 0.02, 0.01], g: [2, -0.08, 0] } }),
+  F('eterna', FJ, 'ETERNA Cinema', 'Flat, desaturated base for a cinematic grade', {
+    t: { c: -0.14, black: 0.03, white: 0.965, toe: 0.5, sh: 0.6 }, sat: 0.76,
+    bands: { g: [6, -0.08, 0] }, cross: { r: [-0.006, 0, 0], g: [0.004, 0, 0], b: [0.008, 0, 0] } }),
+  F('eternabb', FJ, 'ETERNA Bleach Bypass', 'Silver-retention look: hard and desaturated', {
+    t: { c: 0.36, black: 0.01, toe: -0.3, sh: 0.2 }, sat: 0.5, cross: { b: [0.006, 0, 0] } }),
+  F('nostalgicneg', FJ, 'Nostalgic Neg', 'Amber highlights, 1970s colour-print warmth', {
+    t: { c: 0.1, toe: 0.2, sh: 0.5 }, warm: 0.05, sat: 1.02,
+    bands: { r: [4, 0.1, 0], o: [2, 0.08, 0], y: [-6, 0.05, 0.02], g: [-8, -0.1, -0.02], b: [-8, -0.1, 0] },
+    cross: { r: [0.006, 0.004, 0.022], g: [0.004, 0.002, 0.01], b: [0.006, -0.004, -0.026] } }),
+  F('realaace', FJ, 'REALA ACE', 'True-to-life colour with crisp tonality', {
+    t: { c: 0.12, sh: 0.4 }, sat: 1.0, bands: { o: [0, 0.03, 0.01], g: [4, -0.04, 0], b: [-4, 0, 0] } }),
+
+  // ---- Black & white ----
+  F('trix400', BW, 'Kodak Tri-X 400', 'The photojournalism classic: gritty, deep blacks', {
+    bw: [0.30, 0.50, 0.20], t: { c: 0.3, black: 0.012, toe: -0.3, sh: 0.35 }, grain: [45, 55] }),
+  F('tmax100', BW, 'Kodak T-Max 100', 'Extremely fine grain, clean tonality', {
+    bw: [0.26, 0.56, 0.18], t: { c: 0.22, toe: -0.1, sh: 0.3 }, grain: [10, 25] }),
+  F('tmax400', BW, 'Kodak T-Max 400', 'Modern, smooth 400-speed film', {
+    bw: [0.27, 0.55, 0.18], t: { c: 0.2, sh: 0.35 }, grain: [24, 38] }),
+  F('tmax3200', BW, 'Kodak T-Max P3200', 'Coarse, moody low-light grain', {
+    bw: [0.28, 0.52, 0.20], t: { c: 0.28, black: 0.03, toe: 0.2, sh: 0.3 }, grain: [78, 75] }),
+  F('hp5', BW, 'Ilford HP5 Plus 400', 'Forgiving, soft-shouldered all-rounder', {
+    bw: [0.28, 0.52, 0.20], t: { c: 0.14, black: 0.025, toe: 0.3, sh: 0.5 }, grain: [40, 55] }),
+  F('fp4', BW, 'Ilford FP4 Plus 125', 'Smooth mid-speed film with rich midtones', {
+    bw: [0.27, 0.54, 0.19], t: { c: 0.2, toe: 0.1, sh: 0.4 }, grain: [16, 32] }),
+  F('delta100', BW, 'Ilford Delta 100', 'Sharp, fine-grained and contrasty', {
+    bw: [0.26, 0.56, 0.18], t: { c: 0.25, toe: -0.2, sh: 0.3 }, grain: [9, 24] }),
+  F('delta3200', BW, 'Ilford Delta 3200', 'Soft contrast with very heavy grain', {
+    bw: [0.30, 0.50, 0.20], t: { c: 0.1, black: 0.04, white: 0.98, toe: 0.5, sh: 0.5 }, grain: [82, 80] }),
+  F('panf50', BW, 'Ilford Pan F Plus 50', 'Slow, razor-sharp, high contrast', {
+    bw: [0.25, 0.57, 0.18], t: { c: 0.36, toe: -0.4, sh: 0.2 }, grain: [6, 20] }),
+  F('xp2', BW, 'Ilford XP2 Super 400', 'Chromogenic: creamy highlights, smooth grain', {
+    bw: [0.28, 0.54, 0.18], t: { c: 0.08, toe: 0.3, sh: 0.6 }, grain: [14, 36] }),
+  F('acros100', BW, 'Fujifilm Neopan Acros 100', 'Silky tonality with deep, clean blacks', {
+    bw: [0.33, 0.50, 0.17], t: { c: 0.24, toe: -0.2, sh: 0.5 }, grain: [8, 22] }),
+  F('fomapan400', BW, 'Fomapan 400', 'Old-school emulsion: glowing, grainy, blue-sensitive', {
+    bw: [0.22, 0.48, 0.30], t: { c: 0.2, black: 0.03, toe: 0.3, sh: 0.4 }, grain: [52, 60] }),
+  F('trixred', BW, 'Tri-X 400 + Red Filter', 'Black skies and dramatic clouds', {
+    bw: [0.85, 0.25, -0.10], t: { c: 0.32, black: 0.012, toe: -0.3, sh: 0.35 }, grain: [45, 55] }),
+  F('trixyellow', BW, 'Tri-X 400 + Yellow Filter', 'Darker skies, brighter skin', {
+    bw: [0.45, 0.50, 0.05], t: { c: 0.3, black: 0.012, toe: -0.3, sh: 0.35 }, grain: [45, 55] }),
+  F('hp5orange', BW, 'HP5 Plus + Orange Filter', 'Stronger separation for landscapes and portraits', {
+    bw: [0.65, 0.40, -0.05], t: { c: 0.18, black: 0.025, toe: 0.2, sh: 0.5 }, grain: [40, 55] }),
+  F('selenium', BW, 'Selenium Toned', 'Cool purple-brown darkroom toning', {
+    bw: [0.28, 0.54, 0.18], t: { c: 0.22, sh: 0.4 },
+    cross: { r: [0.008, 0.004, 0], g: [-0.004, 0, 0], b: [0.01, 0.004, 0] }, grain: [20, 35] }),
+  F('sepia', BW, 'Sepia Toned', 'Warm brown darkroom toning', {
+    bw: [0.28, 0.54, 0.18], t: { c: 0.1, black: 0.02, white: 0.97, sh: 0.4 },
+    cross: { r: [0.03, 0.03, 0.012], g: [0.008, 0.008, 0.004], b: [-0.03, -0.035, -0.03] }, grain: [20, 35] }),
+  F('cyanotype', BW, 'Cyanotype', 'Prussian-blue alternative process', {
+    bw: [0.28, 0.54, 0.18], t: { c: 0.15, black: 0.02, sh: 0.4 },
+    cross: { r: [-0.05, -0.08, -0.04], g: [0, -0.01, 0], b: [0.06, 0.06, 0.01] } }),
+
+  // ---- Instant & creative ----
+  F('polaroid600', IC, 'Polaroid 600', 'Faded blacks, creamy highlights, cyan-green shadows', {
+    t: { c: -0.05, black: 0.06, white: 0.94, toe: 0.6, sh: 0.7 }, warm: 0.02, sat: 0.85,
+    bands: { r: [4, 0, 0], g: [6, -0.15, 0], b: [-10, -0.15, 0] },
+    cross: { r: [-0.01, 0.004, 0.02], g: [0.012, 0.004, 0.012], b: [0.014, -0.004, -0.03] }, grain: [24, 50] }),
+  F('sx70', IC, 'Polaroid SX-70', 'Warm, washed-out vintage instant film', {
+    t: { c: -0.1, black: 0.07, white: 0.93, toe: 0.6, sh: 0.7 }, warm: 0.05, sat: 0.75,
+    bands: { g: [-8, -0.2, 0], b: [-14, -0.2, 0] },
+    cross: { r: [0.004, 0.008, 0.02], g: [0.008, 0.004, 0.01], b: [0, -0.01, -0.035] }, grain: [20, 50] }),
+  F('instax', IC, 'Fujifilm Instax', 'Cool, contrasty modern instant film', {
+    t: { c: 0.2, black: 0.03, white: 0.97, toe: -0.1, sh: 0.5 }, warm: -0.02, sat: 1.02,
+    bands: { g: [8, 0, 0], b: [-6, 0.05, 0] },
+    cross: { r: [-0.01, 0, 0], g: [0.006, 0, 0.004], b: [0.012, 0.004, 0.004] }, grain: [16, 40] }),
+  F('aerochrome', IC, 'Kodak Aerochrome (IR)', 'Infrared false colour: foliage turns red and pink', {
+    t: { c: 0.2, sh: 0.3 }, sat: 1.15,
+    bands: { y: [-75, 0.2, 0], g: [-125, 0.35, 0.02], a: [-20, 0.1, 0], b: [-8, 0.1, -0.03] }, grain: [18, 35] }),
+  F('lomopurple', IC, 'LomoChrome Purple', 'Greens become purple, blues turn teal', {
+    t: { c: 0.15, black: 0.02, sh: 0.3 }, sat: 1.05,
+    bands: { y: [-50, 0, 0], g: [150, 0.1, -0.02], a: [-60, 0, 0], b: [-45, 0.1, 0] }, grain: [30, 50] }),
+  F('redscale', IC, 'Redscale', 'Film shot through its base: everything red and amber', {
+    mix: [[0.7, 0.5, 0.1], [0.25, 0.45, 0.05], [0.02, 0.08, 0.12]], t: { c: 0.2, black: 0.015, sh: 0.4 }, grain: [35, 50] }),
+  F('xpro', IC, 'Cross Process', 'Slide film in C-41: yellow highlights, blue shadows', {
+    t: { c: 0.28, toe: -0.3, sh: 0.2 }, sat: 1.2, bands: { b: [-10, 0.1, 0] },
+    cross: { r: [-0.02, 0.01, 0.03], g: [0.01, 0.02, 0.03], b: [0.04, -0.01, -0.06] }, grain: [24, 45] }),
+  F('bleach', IC, 'Bleach Bypass', 'Skipped bleach step: harsh contrast, drained colour', {
+    t: { c: 0.4, toe: -0.3, sh: 0.2 }, sat: 0.5, density: 0.1, cross: { b: [0.006, 0, 0] }, grain: [30, 45] }),
+  F('tealorange', IC, 'Teal & Orange', 'Blockbuster grade: warm skin against teal shadows', {
+    t: { c: 0.16, sh: 0.3 }, sat: 1.05,
+    bands: { r: [8, 0.1, 0], o: [0, 0.2, 0.01], y: [-10, 0.05, 0], g: [40, -0.3, -0.02], a: [4, 0.1, 0], b: [-22, 0.05, -0.01], p: [-30, -0.2, 0] },
+    cross: { r: [-0.03, 0, 0.03], g: [0.008, 0, 0.008], b: [0.03, 0, -0.03] } }),
+  F('matte', IC, 'Matte Fade', 'Lifted blacks and soft, muted colour', {
+    t: { c: -0.04, black: 0.075, white: 0.95, toe: 0.5, sh: 0.5 }, sat: 0.85, cross: { b: [0.008, 0, 0] } }),
+  F('expired', IC, 'Expired Film', 'Fogged base, colour shifts and heavy grain', {
+    t: { c: -0.05, black: 0.06, white: 0.96, toe: 0.5, sh: 0.4 }, tint: 0.02, sat: 0.8,
+    cross: { r: [0.01, 0.004, 0.01], g: [0.016, 0, -0.01], b: [-0.01, 0, 0.006] }, grain: [55, 65] }),
 ];
 
 const LR = 0.2126, LG = 0.7152, LB = 0.0722;
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
+const sstep = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const toLin = (v) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+const toGam = (v) => (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
 
 function rgb2hsl(r, g, b) {
   const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-  const l = (mx + mn) / 2;
-  const d = mx - mn;
+  const l = (mx + mn) / 2, d = mx - mn;
   if (d < 1e-6) return [0, 0, l];
   const s = d / (1 - Math.abs(2 * l - 1) + 1e-6);
   let h;
@@ -132,73 +281,111 @@ function hsl2rgb(h, s, l) {
   const m = l - c / 2;
   return [r + m, g + m, b + m];
 }
-function scurve(x, k, p) {
-  x = clamp01(x);
-  const g = Math.exp(k);
-  return x < p ? p * Math.pow(x / p, g) : 1 - (1 - p) * Math.pow((1 - x) / (1 - p), g);
-}
-const sstep = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 
-export function applyLook(p, r, g, b) {
+const BAND_KEYS = ['r', 'o', 'y', 'g', 'a', 'b', 'p', 'm'];
+const BAND_HUE = [0, 30, 60, 120, 180, 225, 270, 315, 360];
+const CURVE_N = 1024;
+
+// Tone curve for one channel: S-curve, toe and shoulder shaping, channel crossover, output range.
+function buildCurve(t = {}, off = [0, 0, 0]) {
+  const g = Math.exp(t.c || 0), toe = t.toe || 0, sh = t.sh || 0, mid = t.mid || 0;
+  const black = t.black || 0, white = t.white ?? 1;
+  const lut = new Float32Array(CURVE_N);
+  let prev = 0;
+  for (let i = 0; i < CURVE_N; i++) {
+    const x = i / (CURVE_N - 1);
+    let y = x < 0.5 ? 0.5 * Math.pow(2 * x, g) : 1 - 0.5 * Math.pow(2 * (1 - x), g);
+    if (x < 0.4) { const s = Math.sin((Math.PI * x) / 0.4); y += toe * 0.06 * s * s; }
+    if (x > 0.6) { const s = Math.sin((Math.PI * (1 - x)) / 0.4); y -= sh * 0.06 * s * s; }
+    y += mid * 0.08 * Math.sin(Math.PI * x);
+    const ws = Math.pow(1 - x, 2.5) * (0.4 + 0.6 * Math.min(1, x * 6));
+    const wh = Math.pow(x, 2.5) * (0.4 + 0.6 * Math.min(1, (1 - x) * 6));
+    y += off[0] * ws * 2.2 + off[1] * 4 * x * (1 - x) + off[2] * wh * 2.2;
+    y = black + clamp01(y) * (white - black);
+    y = clamp01(y);
+    if (y < prev) y = prev;   // keep the curve monotonic
+    lut[i] = prev = y;
+  }
+  return lut;
+}
+function curveAt(lut, v) {
+  const f = clamp01(v) * (CURVE_N - 1), i = Math.floor(f);
+  if (i >= CURVE_N - 1) return lut[CURVE_N - 1];
+  return lut[i] + (lut[i + 1] - lut[i]) * (f - i);
+}
+
+function compile(p) {
+  const x = p.cross || {};
+  const bands = p.bands ? BAND_KEYS.map((k) => p.bands[k] || [0, 0, 0]) : null;
+  if (bands) bands.push(bands[0]);
+  return {
+    p, bands,
+    cr: buildCurve(p.t, x.r), cg: buildCurve(p.t, x.g), cb: buildCurve(p.t, x.b),
+  };
+}
+
+function applyCompiled(k, r, g, b) {
+  const p = k.p;
+  if (p.warm || p.tint) {
+    const w = p.warm || 0, ti = p.tint || 0;
+    r *= 1 + w; b *= 1 - w; g *= 1 - ti;
+  }
+  if (p.mix) {
+    const m = p.mix;
+    const r2 = m[0][0] * r + m[0][1] * g + m[0][2] * b;
+    const g2 = m[1][0] * r + m[1][1] * g + m[1][2] * b;
+    const b2 = m[2][0] * r + m[2][1] * g + m[2][2] * b;
+    r = r2; g = g2; b = b2;
+  }
+  r = clamp01(r); g = clamp01(g); b = clamp01(b);
   if (p.bw) {
-    const m = clamp01(p.bw[0] * r + p.bw[1] * g + p.bw[2] * b);
-    r = g = b = m;
+    const m = clamp01(p.bw[0] * toLin(r) + p.bw[1] * toLin(g) + p.bw[2] * toLin(b));
+    r = g = b = toGam(m);
   } else {
-    if (p.hue) {
-      let [h, s, l] = rgb2hsl(r, g, b);
-      let dh = 0, sm = 1, dl = 0;
-      const gate = sstep(0.02, 0.2, s);
-      for (const [c, w, shift, satMul, lum] of p.hue) {
-        let d = Math.abs(h - c) % 360;
-        if (d > 180) d = 360 - d;
-        let k = 1 - d / w;
-        if (k <= 0) continue;
-        k = k * k * (3 - 2 * k) * gate;
-        dh += shift * k; sm *= 1 + (satMul - 1) * k; dl += lum * k;
-      }
-      [r, g, b] = hsl2rgb(h + dh, clamp01(s * sm), clamp01(l + dl * s));
+    if (k.bands) {
+      const [h, s, l] = rgb2hsl(r, g, b);
+      let i = 0;
+      while (i < 7 && h >= BAND_HUE[i + 1]) i++;
+      let u = (h - BAND_HUE[i]) / (BAND_HUE[i + 1] - BAND_HUE[i]);
+      u = u * u * (3 - 2 * u);
+      const A = k.bands[i], B = k.bands[i + 1];
+      const gate = sstep(0.03, 0.22, s);
+      const dh = (A[0] + (B[0] - A[0]) * u) * gate;
+      const ds = (A[1] + (B[1] - A[1]) * u) * gate;
+      const dl = (A[2] + (B[2] - A[2]) * u) * gate;
+      [r, g, b] = hsl2rgb(h + dh, clamp01(s * (1 + ds)), l);
+      const gain = 1 + dl * 2.5 * s;
+      r *= gain; g *= gain; b *= gain;
     }
-    let L = LR * r + LG * g + LB * b;
-    let k = p.sat ?? 1;
-    if (p.satHi != null) k *= 1 + (p.satHi - 1) * sstep(0.55, 1, L);
-    r = L + (r - L) * k; g = L + (g - L) * k; b = L + (b - L) * k;
-  }
-  const gn = p.gain || [1, 1, 1], gg = p.rgbGamma || [1, 1, 1];
-  const out = [r * gn[0], g * gn[1], b * gn[2]];
-  const piv = p.pivot ?? 0.45, bl = p.black ?? 0, wh = p.white ?? 1;
-  for (let i = 0; i < 3; i++) {
-    let v = clamp01(out[i]);
-    if (p.gamma && p.gamma !== 1) v = Math.pow(v, p.gamma);
-    if (gg[i] !== 1) v = Math.pow(v, gg[i]);
-    if (p.contrast) v = scurve(v, p.contrast, piv);
-    out[i] = bl + v * (wh - bl);
-  }
-  if (p.shadowTint || p.highTint) {
-    const L = LR * out[0] + LG * out[1] + LB * out[2];
-    const ws = (1 - L) * (1 - L) * 4 * Math.min(L * 4, 1) * 0.6, whi = L * L * Math.min((1 - L) * 5, 1) * 2.2;
-    for (let i = 0; i < 3; i++) {
-      if (p.shadowTint) out[i] += p.shadowTint[i] * ws;
-      if (p.highTint) out[i] += p.highTint[i] * whi;
+    const L = LR * r + LG * g + LB * b;
+    const ch = Math.max(r, g, b) - Math.min(r, g, b);
+    let sk = (p.sat ?? 1) * (1 + (p.vib || 0) * (1 - clamp01(ch)));
+    if (p.satHi != null) sk *= 1 + (p.satHi - 1) * sstep(0.55, 1, L);
+    r = L + (r - L) * sk; g = L + (g - L) * sk; b = L + (b - L) * sk;
+    if (p.density) {
+      const c2 = clamp01(Math.max(r, g, b) - Math.min(r, g, b));
+      const f = 1 - p.density * 0.45 * c2;
+      r *= f; g *= f; b *= f;
     }
   }
-  return [clamp01(out[0]), clamp01(out[1]), clamp01(out[2])];
+  return [curveAt(k.cr, r), curveAt(k.cg, g), curveAt(k.cb, b)];
 }
 
 export function bakeLook(p, size = 33) {
+  const k = compile(p);
   const data = new Float32Array(size * size * size * 3);
-  const k = 1 / (size - 1);
+  const st = 1 / (size - 1);
   let i = 0;
   for (let b = 0; b < size; b++) for (let g = 0; g < size; g++) for (let r = 0; r < size; r++) {
-    const o = applyLook(p, r * k, g * k, b * k);
+    const o = applyCompiled(k, r * st, g * st, b * st);
     data[i++] = o[0]; data[i++] = o[1]; data[i++] = o[2];
   }
   return { size, data };
 }
 
-// Adobe/Resolve .cube (solo 3D). El rojo varia mas rapido, igual que en la textura.
+// Adobe/Resolve .cube (3D only). Red varies fastest, same as the texture layout.
 export function parseCube(text) {
   let size = 0, title = '';
-  let lo = [0, 0, 0], hi = [1, 1, 1];
   const vals = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
@@ -213,22 +400,18 @@ export function parseCube(text) {
     if (up.startsWith('TITLE')) title = line.slice(5).trim().replace(/^"|"$/g, '');
     else if (up.startsWith('LUT_3D_SIZE')) size = parseInt(line.split(/\s+/)[1], 10);
     else if (up.startsWith('LUT_1D_SIZE')) throw new Error('Es un LUT 1D; solo se admiten LUT 3D.');
-    else if (up.startsWith('DOMAIN_MIN')) lo = line.split(/\s+/).slice(1, 4).map(Number);
-    else if (up.startsWith('DOMAIN_MAX')) hi = line.split(/\s+/).slice(1, 4).map(Number);
+    // DOMAIN_MIN/MAX describen el rango de entrada; se asume 0..1, que es el de los LUT de imagen.
   }
   if (!size || size < 2 || size > 129) throw new Error('Falta LUT_3D_SIZE o el tamaño no es válido.');
   if (vals.length !== size * size * size * 3) {
     throw new Error(`El LUT está incompleto: ${vals.length / 3} entradas, se esperaban ${size ** 3}.`);
   }
   const data = new Float32Array(vals);
-  if (lo.some((v) => v !== 0) || hi.some((v) => v !== 1)) {
-    for (let i = 0; i < data.length; i++) { const ch = i % 3; data[i] = (data[i] - lo[ch]) / (hi[ch] - lo[ch]); }
-  }
   for (let i = 0; i < data.length; i++) if (!Number.isFinite(data[i])) throw new Error('El LUT contiene valores no numéricos.');
   return { size, data, title };
 }
 
-// HaldCLUT en PNG (formato de las colecciones de RawTherapee / darktable).
+// HaldCLUT as PNG (the format of the RawTherapee / darktable film collections).
 export async function parseHald(file) {
   const bmp = await createImageBitmap(file, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
   const w = bmp.width, h = bmp.height;

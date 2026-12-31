@@ -16,6 +16,7 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
 body {
   display: grid; grid-template-rows: 46px 1fr 112px;
@@ -73,7 +74,7 @@ h2 { font-size: 11px; font-weight: 600; letter-spacing: .09em; text-transform: u
   background: var(--raised); color: var(--text); font: inherit; cursor: pointer; overflow: hidden; text-align: left;
 }
 .look canvas { display: block; width: 100%; aspect-ratio: 3 / 2; background: #0c0c0c; object-fit: cover; }
-.look span { display: block; padding: 4px 6px 5px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.look span { display: block; padding: 4px 6px 5px; font-size: 11px; line-height: 1.25; min-height: 2.5em; box-sizing: content-box; overflow-wrap: anywhere; }
 .look:hover { border-color: #4a4a4a; }
 .look.sel { border-color: var(--accent); }
 .look.sel span { color: var(--accent); }
@@ -87,11 +88,23 @@ h2 { font-size: 11px; font-weight: 600; letter-spacing: .09em; text-transform: u
 #viewer { position: relative; background: var(--view); min-width: 0; min-height: 0; overflow: hidden; }
 #gl { position: absolute; inset: 0 0 34px 0; width: 100%; height: calc(100% - 34px); display: block; cursor: grab; touch-action: none; }
 #gl.drag { cursor: grabbing; }
+#cropOv { position: absolute; inset: 0 0 34px 0; width: 100%; height: calc(100% - 34px); display: block; touch-action: none; }
+#cropOv[hidden] { display: none; }
+#lookFilter {
+  margin: 0 10px 4px; width: calc(100% - 20px); font: inherit; color: var(--text); background: var(--raised);
+  border: 1px solid var(--line); border-radius: var(--r); padding: 5px 8px;
+}
+#lookFilter::placeholder { color: var(--faint); }
+.look[hidden], .look-group[hidden] { display: none; }
+.row.wide { grid-template-columns: 84px 1fr; height: auto; margin-bottom: 4px; }
+.row.wide select { padding: 4px 6px; }
+.sect .tools { margin-top: 8px; }
 #empty { position: absolute; inset: 0 0 34px 0; display: grid; place-items: center; background: var(--view); }
 #empty[hidden] { display: none; }
 .drop { text-align: center; padding: 44px 56px; border: 1px dashed #444; border-radius: 10px; max-width: 520px; }
 .drop h1 { font-size: 19px; font-weight: 600; margin-bottom: 8px; }
 .drop p { color: var(--dim); margin-bottom: 18px; line-height: 1.6; }
+.drop p.warn { color: var(--accent); margin: 18px 0 0; }
 body.dragover .drop { border-color: var(--accent); background: #e2a23b12; }
 body.dragover #viewer::after {
   content: ""; position: absolute; inset: 6px; border: 2px dashed var(--accent); border-radius: 8px; pointer-events: none;

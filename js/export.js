@@ -1,6 +1,6 @@
 // Exportacion a resolucion completa: se vuelve a decodificar el RAW con demosaico
 // de calidad y se renderiza por franjas, para no depender del tamano del canvas.
-import { decodeFile, resizeArea, fitDims } from './raw.js';
+import { decodeFile, resizeArea } from './raw.js';
 
 const STRIP = 512;
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -37,20 +37,26 @@ function tiff16(w, h, rgb) {
 // opts: { format: 'jpeg'|'png'|'tiff', quality: 0..1, longEdge: px|0 }
 export async function renderItem(engine, item, settings, opts, onProgress = () => {}, isCancelled = () => false) {
   onProgress(0, 'decodificando');
-  let img = await decodeFile(item.file, { half: false });
+  let img = await decodeFile(item.file, { half: false, priority: true });
   let { data, w, h } = img;
   img = null;
-  const limit = Math.min(opts.longEdge || Infinity, engine.maxTex);
-  if (Math.max(w, h) > limit) {
-    const [nw, nh] = fitDims(w, h, limit);
+  const odd = settings.rot & 1;
+  // El tamano pedido se refiere al resultado ya recortado, no al fotograma entero.
+  const outDims = () => {
+    const fw = odd ? h : w, fh = odd ? w : h;
+    return [Math.max(1, Math.round(fw * settings.cropW)), Math.max(1, Math.round(fh * settings.cropH))];
+  };
+  let [ow, oh] = outDims();
+  const k = Math.min(1, (opts.longEdge || Infinity) / Math.max(ow, oh), engine.maxTex / Math.max(w, h));
+  if (k < 1) {
+    const nw = Math.max(1, Math.round(w * k)), nh = Math.max(1, Math.round(h * k));
     data = resizeArea(data, w, h, nw, nh);
     w = nw; h = nh;
+    [ow, oh] = outDims();
     await tick();
   }
   const src = engine.createSource(data, w, h);
   data = null;
-  const odd = settings.rot & 1;
-  const ow = odd ? h : w, oh = odd ? w : h;
   try {
     if (opts.format === 'tiff') {
       const rgb = new Uint16Array(ow * oh * 3);
@@ -91,6 +97,22 @@ export function downloadBlob(blob, name) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 20000);
+}
+
+// Nombre libre en el lote y, si se guarda en carpeta, tambien en disco: nunca se
+// sobrescribe un archivo existente (podria ser el original).
+export async function freeName(dir, base, ext, used) {
+  for (let n = 1; n < 10000; n++) {
+    const name = n === 1 ? `${base}.${ext}` : `${base}-${n}.${ext}`;
+    if (used.has(name.toLowerCase())) continue;
+    if (dir) {
+      try { await dir.getFileHandle(name); continue; }
+      catch (e) { if (e.name !== 'NotFoundError') throw e; }
+    }
+    used.add(name.toLowerCase());
+    return name;
+  }
+  throw new Error('No se encontró un nombre de archivo libre.');
 }
 
 export async function saveToDir(dir, blob, name) {

@@ -17,8 +17,10 @@ No funciona abriendo `index.html` con doble clic: el decodificador usa WebAssemb
 ## Qué hace
 
 - Lee ARW, CR2, CR3, NEF, RAF, DNG, ORF, RW2 y demás formatos de LibRaw, además de JPEG y PNG.
-- 25 simulaciones de película y carga de LUT propios (`.cube` 3D o HaldCLUT `.png`).
-- Exposición, contraste, luces, sombras, blancos, negros, temperatura, matiz, intensidad, saturación, nitidez, grano, viñeteado, giro y volteo.
+- 69 simulaciones de película con buscador: negativo color (Portra, Ektar, Gold, Pro 400H, CineStill…), diapositiva (Velvia, Provia, Kodachrome, Ektachrome), cine (Vision3, copia 2383), estilos Fujifilm, blanco y negro (Tri-X, HP5, T-Max, Delta, Acros…) e instantáneas y creativas. Cada una aplica su curva, su cruce de color, su grano y su halación.
+- Carga de LUT propios (`.cube` 3D o HaldCLUT `.png`).
+- Recorte con proporciones fijas (1:1, 4:5, 3:2, 16:9, 9:16, 2.39:1…) o libre, enderezado, giro de 90° y volteo.
+- Exposición, contraste, luces, sombras, blancos, negros, temperatura, matiz, intensidad, saturación, nitidez, grano, halación y viñeteado.
 - Lotes: selección múltiple, copiar y pegar ajustes, aplicar a todas, presets.
 - Exporta JPEG, PNG o TIFF de 16 bits sin compresión, a tamaño original o reducido.
 
@@ -33,7 +35,7 @@ No funciona abriendo `index.html` con doble clic: el decodificador usa WebAssemb
 | `js/app.js` | Interfaz |
 | `vendor/libraw/` | [libraw-wasm](https://github.com/ybouane/LibRaw-Wasm) 1.6.0 |
 
-Las simulaciones son interpretaciones propias «al estilo de» emulsiones clásicas, no perfiles medidos.
+Las simulaciones son interpretaciones propias del carácter de cada emulsión, no perfiles medidos, y no están afiliadas a Kodak, Fujifilm, Ilford ni a ningún otro fabricante; los nombres se usan solo para identificar el estilo que se emula.
 
 ## Licencias de terceros
 

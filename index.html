@@ -29,11 +29,13 @@
       <button id="btnLut" class="btn small" title="Cargar .cube o HaldCLUT (.png)">Cargar LUT</button>
       <input id="lutInput" type="file" multiple hidden accept=".cube,.png">
     </div>
+    <input id="lookFilter" type="search" placeholder="Buscar: portra, kodak, b&amp;w…" aria-label="Buscar película" spellcheck="false">
     <div id="looks" class="scroll"></div>
   </aside>
 
   <section id="viewer">
     <canvas id="gl"></canvas>
+    <canvas id="cropOv" hidden></canvas>
     <div id="empty">
       <div class="drop">
         <h1>Suelta aquí tus archivos RAW</h1>
@@ -46,6 +48,7 @@
       <button id="btn100" class="btn small">100 %</button>
       <span id="zoomLabel" class="muted num"></span>
       <span class="sep"></span>
+      <button id="btnCropTool" class="btn small" title="Recortar y enderezar (R)">Recortar</button>
       <button id="btnRotL" class="btn small" title="Girar a la izquierda">⟲</button>
       <button id="btnRotR" class="btn small" title="Girar a la derecha">⟳</button>
       <button id="btnFlip" class="btn small" title="Voltear horizontal">⇋</button>
@@ -67,7 +70,7 @@
   <form method="dialog" id="exportForm">
     <h2>Exportar</h2>
     <div class="field">
-      <label>Qué exportar</label>
+      <label for="exScope">Qué exportar</label>
       <select id="exScope"></select>
     </div>
     <div class="field">
@@ -109,10 +112,11 @@
   </form>
 </dialog>
 
-<div id="toast" hidden></div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
 <script>
 // Sin aislamiento de origen (alojamiento estático sin cabeceras) se activa sw.js y se recarga una vez.
-if (!window.crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigator) {
+if (window.crossOriginIsolated) sessionStorage.removeItem('coiReload');
+else if (window.isSecureContext && 'serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => {
     if (!sessionStorage.getItem('coiReload')) { sessionStorage.setItem('coiReload', '1'); location.reload(); }
   });
